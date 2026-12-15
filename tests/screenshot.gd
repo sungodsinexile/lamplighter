@@ -18,12 +18,14 @@ func _process(_delta: float) -> bool:
 	if frames == 5:
 		root.get_texture().get_image().save_png("/tmp/l1_title.png")
 		g.state = "playing"
-		g.night = 2
+		g.night = 0
 		g._reset_night()
 	if frames > 5 and g.state == "playing":
 		for k in 3:   # run the simulation faster than real time
 			g._update(1.0 / 30.0, false)
 			g._update_effects(1.0 / 30.0)
+	if frames > 60 and not g.pending.is_empty() and not FileAccess.file_exists("/tmp/l4_spawn.png"):
+		root.get_texture().get_image().save_png("/tmp/l4_spawn.png")
 	if frames == 5 + 200:
 		root.get_texture().get_image().save_png("/tmp/l2_night.png")
 	if frames == 5 + 450:

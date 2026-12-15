@@ -16,7 +16,7 @@ const OIL_MAX := 4
 const NIGHT_LENGTH := 100.0
 const SPREAD_TICK := 0.3
 const NIGHTS := [
-	{"map": "market", "name": "The Market Ward", "spread": 0.045, "spawn_every": 5.0},
+	{"map": "market", "name": "The Market Ward", "spread": 0.065, "spawn_every": 4.6},
 	{"map": "canal", "name": "The Canal Quarter", "spread": 0.10, "spawn_every": 3.6},
 	{"map": "hill", "name": "The Hill", "spread": 0.12, "spawn_every": 3.0},
 ]
@@ -57,6 +57,7 @@ var rng := RandomNumberGenerator.new()
 var refill_t := 0.0
 var field: Dictionary = {}         # cell -> cost to reach home; villagers walk downhill toward light
 var field_t := 0.0
+var pending: Array = []            # {"cell": street cell, "window": building cell, "t": seconds until they step out}
 var _space_was := false
 var font: Font
 var snd: Dictionary = {}
@@ -93,7 +94,7 @@ func _make_map(which: String = "market") -> void:
 			_gate(Vector2i(0, 2), Vector2i(1, 0))
 			_gate(Vector2i(35, 10), Vector2i(-1, 0))
 			_gate(Vector2i(18, 19), Vector2i(0, -1))
-			oils = [Vector2i(8, 10), Vector2i(28, 10)]
+			oils = [Vector2i(13, 10)]   # close to home: the night that teaches
 		"canal":
 			# a canal splits the city; only two bridges cross it
 			for y in [3, 10, 16]:
@@ -115,7 +116,7 @@ func _make_map(which: String = "market") -> void:
 			_gate(Vector2i(35, 10), Vector2i(-1, 0))
 			_gate(Vector2i(21, 0), Vector2i(0, 1))
 			_gate(Vector2i(10, 19), Vector2i(0, -1))
-			oils = [Vector2i(10, 10), Vector2i(31, 10)]
+			oils = [Vector2i(31, 16)]   # across the canal: every refill crosses a bridge
 		"hill":
 			# ring roads around the plaza, joined by spokes that never line up
 			_ring(13, 6, 23, 14)
@@ -135,7 +136,7 @@ func _make_map(which: String = "market") -> void:
 			_gate(Vector2i(10, 19), Vector2i(0, -1))
 			_gate(Vector2i(0, 12), Vector2i(1, 0))
 			_gate(Vector2i(35, 5), Vector2i(-1, 0))
-			oils = [Vector2i(13, 14), Vector2i(23, 6)]
+			oils = [Vector2i(24, 3)]    # out on the middle ring, near a gate: refilling means going toward the dark
 	_fill(HOME.x - 1, HOME.x + 1, HOME.y - 1, HOME.y + 1, "H")
 	for o in oils:
 		grid[o.y][o.x] = "O"
@@ -226,6 +227,7 @@ func _reset_night() -> void:
 	for l in lamps:
 		l["burn"] = 0.0
 	villagers = []
+	pending = []
 	particles = []
 	floaters = []
 	rings = []
@@ -293,7 +295,9 @@ func _update(delta: float, pressed: bool) -> void:
 		_play("refill")
 	for l in lamps:
 		if l["burn"] > 0.0:
-			l["burn"] = maxf(0.0, l["burn"] - delta)
+			var press := 2.5 if _dark_near(l["cell"]) else 1.0   # the dark presses on lamps at the front
+			l["pressed"] = press > 1.0
+			l["burn"] = maxf(0.0, l["burn"] - delta * press)
 			if l["burn"] == 0.0:
 				_play("gutter")
 	spread_t += delta
@@ -304,6 +308,7 @@ func _update(delta: float, pressed: bool) -> void:
 	if spawn_t <= 0.0 and clock < NIGHT_LENGTH - 15.0:
 		spawn_t = cfg["spawn_every"] * rng.randf_range(0.7, 1.3)
 		_spawn_villager()
+	_update_pending(delta)
 	field_t -= delta
 	if field_t <= 0.0:
 		field_t = 0.4
@@ -399,6 +404,16 @@ func _try_light() -> void:
 	_play("light")
 
 
+func _dark_near(c: Vector2i) -> bool:
+	var r := ceili(LAMP_RADIUS) + 1
+	for y in range(c.y - r, c.y + r + 1):
+		for x in range(c.x - r, c.x + r + 1):
+			if x >= 0 and y >= 0 and x < W and y < H and dark[y][x]:
+				if Vector2(x - c.x, y - c.y).length() <= LAMP_RADIUS + 1.5:
+					return true
+	return false
+
+
 func _protected(c: Vector2i) -> bool:
 	var p := _center(c)
 	if p.distance_to(player) <= LANTERN_RADIUS * T:
@@ -442,9 +457,25 @@ func _spawn_villager() -> void:
 	if options.is_empty():
 		return
 	var start: Vector2i = options[rng.randi_range(0, options.size() - 1)]
-	villagers.append({"pos": _center(start), "next": start, "state": "walking", "t": 0.0,
-			"hue": rng.randf_range(0.0, 1.0)})
-	_play("door")
+	var window := start
+	for d in [Vector2i(0, -1), Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0)]:
+		var b: Vector2i = start + d
+		if b.x >= 0 and b.y >= 0 and b.x < W and b.y < H and grid[b.y][b.x] == "#":
+			window = b
+			break
+	pending.append({"cell": start, "window": window, "t": 1.6})
+	_play("window")
+
+
+func _update_pending(delta: float) -> void:
+	for p in pending:
+		p["t"] -= delta
+		if p["t"] <= 0.0:
+			var c: Vector2i = p["cell"]
+			villagers.append({"pos": _center(c), "next": c, "state": "walking", "t": 0.0, "hue": rng.randf_range(0.0, 1.0)})
+			rings.append({"pos": _center(c), "r": 4.0, "life": 0.7})
+			_play("door")
+	pending = pending.filter(func(p): return p["t"] > 0.0)
 
 
 ## Cost to walk home from every street, where lit streets are cheap and dark ones very dear.
@@ -523,7 +554,7 @@ func _update_villagers(delta: float) -> void:
 			_float(v["pos"] + Vector2(0, -20), "lost", Color(0.6, 0.6, 0.8))
 			continue
 		var target := _center(v["next"])
-		var speed := VILLAGER_SPEED
+		var speed := VILLAGER_SPEED * (1.3 if _lit(c) else 0.55)   # brisk in lamplight, slow in the gloom
 		if v["pos"].distance_to(player) < T * 1.5:
 			speed *= 1.35   # people walk faster with the lamplighter beside them
 		v["pos"] = v["pos"].move_toward(target, speed * delta)
@@ -598,6 +629,12 @@ func _draw() -> void:
 					draw_rect(r.grow(-8), Color(0.45, 0.30, 0.12))
 				_:
 					draw_rect(r, C_STREET)
+	# gloom: unlit streets are cold and gray, so the warm lit paths read at a glance
+	for y in H:
+		for x in W:
+			var ch: String = grid[y][x]
+			if (ch == "." or ch == "E") and not _lit(Vector2i(x, y)):
+				draw_rect(Rect2(ORIGIN + Vector2(x, y) * T, Vector2(T, T)), Color(0.12, 0.14, 0.24, 0.5))
 	# dusk falls over everything that isn't lit
 	draw_rect(Rect2(ORIGIN, Vector2(W, H) * T), Color(0.04, 0.05, 0.14, 0.20 + 0.45 * dusk))
 	# glow from lamps, the plaza fire and the player's lantern
@@ -608,6 +645,8 @@ func _draw() -> void:
 			var flick := 1.0
 			if l["burn"] < 6.0:
 				flick = 0.55 + 0.45 * absf(sin(clock * 14.0 + lp.x))   # guttering
+			elif l.get("pressed", false):
+				flick = 0.85 + 0.15 * sin(clock * 22.0 + lp.y)         # the dark leaning on it
 			_glow(lp, LAMP_RADIUS * T, 0.33 * flick, flick)
 	_glow(player, LANTERN_RADIUS * T, 0.22, 1.0)
 	# darkness, drawn soft
@@ -635,6 +674,12 @@ func _draw() -> void:
 			if grid[y][x] == "O":
 				draw_string(font, _center(Vector2i(x, y)) + Vector2(-12, 32), "OIL", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_LIGHT)
 	draw_string(font, _center(HOME) + Vector2(-20, 4), "HOME", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.25, 0.15, 0.08))
+	# lit windows: someone is about to step out
+	for p in pending:
+		var wr := Rect2(ORIGIN + Vector2(p["window"]) * T + Vector2(12, 10), Vector2(16, 20))
+		var pulse := 0.6 + 0.4 * sin(clock * 12.0)
+		draw_rect(wr.grow(6), Color(C_LIGHT, 0.18 * pulse))
+		draw_rect(wr, Color(C_LIGHT, 0.85 * pulse))
 	# villagers
 	for v in villagers:
 		var col := Color.from_hsv(v["hue"], 0.35, 0.95)
@@ -647,6 +692,10 @@ func _draw() -> void:
 		var bob := sin(v["t"] * 9.0) * 1.5
 		draw_circle(v["pos"] + Vector2(0, bob), 7.0, Color(col, a))
 		draw_circle(v["pos"] + Vector2(0, bob - 9), 4.5, Color(col.lightened(0.2), a))
+		if v["state"] == "walking" and v["t"] < 2.0:
+			var fa := clampf(2.0 - v["t"], 0.0, 1.0)
+			draw_arc(v["pos"], 14.0, 0, TAU, 20, Color(1, 1, 1, 0.7 * fa), 2.0)
+			draw_string(font, v["pos"] + Vector2(-4, -22), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, Color(1, 1, 1, fa))
 	# player
 	var pb := sin(clock * 12.0) * 1.5
 	draw_circle(player + Vector2(0, pb), 10.0, Color(0.20, 0.25, 0.45))
@@ -682,11 +731,11 @@ func _draw_hud() -> void:
 	draw_rect(bar, Color(C_INK, 0.12))
 	draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(clock / NIGHT_LENGTH, 0, 1), bar.size.y)), Color(0.45, 0.45, 0.75))
 	draw_string(font, Vector2(1110, y), "dawn", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, C_INK)
-	draw_string(font, Vector2(80, 875), "WASD or arrows to run.  Space to light a lamp (1 oil).  Step on an oil store to refill.  Lamps burn out.",
+	draw_string(font, Vector2(80, 875), "WASD or arrows to run.  Space to light a lamp (1 oil).  One oil store per night.  People crawl through the gray gloom.",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(C_INK, 0.6))
 	match state:
 		"title":
-			_card("Lamplighter", "Night is falling, and the dark is coming in through the city gates.\n\nPeople are walking home to the plaza. Anyone caught in the dark is lost.\n\nRun the streets and light the lamps. You carry four measures of oil, and every lamp costs one. Step on an oil store to refill. Lamps burn out, so choose which streets to save. People walk toward the light.\n\nPress Space to begin.")
+			_card("Lamplighter", "Night is falling, and the dark is coming in through the city gates.\n\nPeople are walking home to the plaza. Anyone caught in the dark is lost.\n\nRun the streets and light the lamps. You carry four measures of oil, and every lamp costs one. There is one oil store; step on it to refill. Lamps burn out, faster when the dark presses on them. People walk toward the light, and crawl through the gloom. When a window lights up, someone is about to step out.\n\nPress Space to begin.")
 		"summary":
 			_card("Dawn", "Night %d is over.\n\n%d made it home.\n%d were lost in the dark.\n\nTomorrow night: %s. The dark will come faster.\n\nPress Space when you're ready." % [night + 1, saved, lost, NIGHTS[night + 1]["name"]])
 		"end":
@@ -710,7 +759,8 @@ func _make_sounds() -> void:
 	snd["lost"] = _tone([110.0, 82.0], 0.45, 0.45)
 	snd["gutter"] = _tone([300.0, 200.0], 0.2, 0.15)
 	snd["empty"] = _tone([180.0], 0.12, 0.25)
-	snd["door"] = _tone([440.0], 0.05, 0.08)
+	snd["door"] = _tone([440.0, 660.0], 0.12, 0.15)
+	snd["window"] = _tone([1200.0], 0.05, 0.06)
 	snd["dawn"] = _tone([523.0, 659.0, 784.0], 0.9, 0.3)
 	for k in 8:
 		var p := AudioStreamPlayer.new()
