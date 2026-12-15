@@ -895,17 +895,19 @@ func _make_music() -> void:
 		var mf: float = melody[mi]
 		var mel := 0.0
 		if mf > 0.0:
-			mel = (sin(TAU * mf * t) + 0.3 * sin(TAU * mf * 2.0 * t)) * exp(-5.0 * mt) * 0.10
+			mel = (sin(TAU * mf * t) + 0.3 * sin(TAU * mf * 2.0 * t)) * exp(-5.0 * mt) * _fade(mt, 0.5, 0.006, 0.04) * 0.10
 		calm.encode_s16(i * 2, int(clampf(pad + mel, -1.0, 1.0) * 32000))
-		# tension: a double heartbeat each second, and a trembling high A
+		# tension: a double heartbeat each second over a low rumble that breathes slowly
 		var bt := fmod(t, 1.0)
 		var beat := 0.0
-		if bt < 0.12:
-			beat = sin(TAU * 55.0 * t) * exp(-30.0 * bt)
-		elif bt > 0.22 and bt < 0.34:
-			beat = sin(TAU * 55.0 * t) * exp(-30.0 * (bt - 0.22)) * 0.7
-		var shimmer := sin(TAU * 880.0 * t) * (0.5 + 0.5 * sin(TAU * 7.0 * t)) * 0.025
-		tense.encode_s16(i * 2, int(clampf(beat * 0.5 + shimmer, -1.0, 1.0) * 32000))
+		if bt < 0.16:
+			beat = sin(TAU * 55.0 * bt) * exp(-30.0 * bt) * _fade(bt, 0.16, 0.005, 0.03)
+		elif bt > 0.22 and bt < 0.38:
+			var b2 := bt - 0.22
+			beat = sin(TAU * 55.0 * b2) * exp(-30.0 * b2) * _fade(b2, 0.16, 0.005, 0.03) * 0.7
+		var swell := 0.5 - 0.5 * cos(TAU * t / length)          # one slow breath per loop, zero at the seam
+		var rumble := (sin(TAU * 36.75 * t) + 0.6 * sin(TAU * 55.0 * t)) * (0.4 + 0.6 * swell) * 0.05
+		tense.encode_s16(i * 2, int(clampf(beat * 0.5 + rumble, -1.0, 1.0) * 32000))
 	music_calm = _loop_player(calm, rate, n)
 	music_tense = _loop_player(tense, rate, n)
 	music_tense.volume_db = -60.0
@@ -960,23 +962,31 @@ func _make_sounds() -> void:
 		players.append(p)
 
 
-## A soft bell: each frequency in turn, decaying.
+## A soft bell: each frequency in turn, decaying. The phase carries across pitch changes and
+## every sound fades in and out, so nothing starts or stops with a click.
 func _tone(freqs: Array, length: float, volume: float) -> AudioStreamWAV:
 	var rate := 22050
 	var n := int(rate * length)
 	var data := PackedByteArray()
 	data.resize(n * 2)
+	var phase := 0.0
 	for i in n:
 		var t := float(i) / rate
 		var f: float = freqs[mini(int(t / length * freqs.size()), freqs.size() - 1)]
-		var env := exp(-4.0 * t / length) * minf(1.0, t * 200.0)
-		var s := sin(TAU * f * t) * env * volume
+		phase += TAU * f / rate
+		var env := exp(-4.0 * t / length) * _fade(t, length, 0.008, 0.02)
+		var s := sin(phase) * env * volume
 		data.encode_s16(i * 2, int(clampf(s, -1.0, 1.0) * 32000))
 	var w := AudioStreamWAV.new()
 	w.format = AudioStreamWAV.FORMAT_16_BITS
 	w.mix_rate = rate
 	w.data = data
 	return w
+
+
+## Ramps up over `attack` seconds from the start and down to zero over `release` seconds at the end.
+static func _fade(t: float, length: float, attack: float, release: float) -> float:
+	return clampf(t / attack, 0.0, 1.0) * clampf((length - t) / release, 0.0, 1.0)
 
 
 func _play(name: String) -> void:
