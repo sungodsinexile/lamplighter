@@ -16,9 +16,16 @@ const OIL_MAX := 4
 const NIGHT_LENGTH := 100.0
 const SPREAD_TICK := 0.3
 const NIGHTS := [
-	{"map": "market", "name": "The Market Ward", "spread": 0.065, "spawn_every": 4.6},
-	{"map": "canal", "name": "The Canal Quarter", "spread": 0.10, "spawn_every": 3.6},
-	{"map": "hill", "name": "The Hill", "spread": 0.12, "spawn_every": 3.0},
+	{"map": "market", "name": "The Market Ward", "spread": 0.065, "spawn_every": 4.6,
+	 "hint": "A quiet grid of shops. The oil store is close to home."},
+	{"map": "docks", "name": "The Docks", "spread": 0.10, "spawn_every": 3.6,
+	 "hint": "Long piers reach out over the water. The oil waits at the end of one."},
+	{"map": "canal", "name": "The Canal Quarter", "spread": 0.10, "spawn_every": 3.4,
+	 "hint": "Only two bridges cross the canal, and the oil is on the far side."},
+	{"map": "hill", "name": "The Hill", "spread": 0.11, "spawn_every": 3.0,
+	 "hint": "Ring roads, and spokes that never line up. The oil is out near a gate."},
+	{"map": "wall", "name": "The Old Wall", "spread": 0.14, "spawn_every": 2.8,
+	 "hint": "Crooked alleys inside the oldest wall. The dark comes in from everywhere. The last night."},
 ]
 const HOME := Vector2i(18, 10)
 const C_WATER := Color(0.10, 0.16, 0.26)
@@ -38,6 +45,7 @@ var lamps: Array = []              # {"cell": Vector2i, "burn": float}
 var gates: Array = []              # Vector2i
 var villagers: Array = []          # {"pos": Vector2, "path": Array, "i": int, "state": "walking"|"home"|"lost", "t": float}
 var particles: Array = []          # {"pos", "vel", "life", "color", "size"}
+var embers: Array = []             # title screen embers
 var floaters: Array = []           # {"pos", "text", "life", "color"}
 var rings: Array = []              # {"pos", "r", "life"}
 
@@ -51,6 +59,7 @@ var saved := 0
 var lost := 0
 var total_saved := 0
 var total_lost := 0
+var results: Array = []            # [saved, lost] per night
 var shake := 0.0
 var state := "title"               # title, playing, summary, end
 var rng := RandomNumberGenerator.new()
@@ -68,6 +77,7 @@ func _ready() -> void:
 	rng.seed = 7
 	font = ThemeDB.fallback_font
 	_make_sounds()
+	_make_music()
 	_reset_night()
 
 
@@ -117,6 +127,53 @@ func _make_map(which: String = "market") -> void:
 			_gate(Vector2i(21, 0), Vector2i(0, 1))
 			_gate(Vector2i(10, 19), Vector2i(0, -1))
 			oils = [Vector2i(31, 16)]   # across the canal: every refill crosses a bridge
+		"docks":
+			# a waterfront city with piers out over the harbor
+			for y in [2, 6, 12]:
+				_h(y, 2, 33)
+			for x in [2, 8, 13, 23, 28, 33]:
+				_v(x, 2, 12)
+			_v(18, 2, 12)
+			_fill(0, W - 1, 13, H - 1, "~")
+			for x in [5, 11, 17, 24, 30]:
+				_v(x, 13, 18)
+				_h(18, x - 1, x + 1)
+			_gate(Vector2i(0, 2), Vector2i(1, 0))
+			_gate(Vector2i(35, 6), Vector2i(-1, 0))
+			_gate(Vector2i(0, 12), Vector2i(1, 0))
+			_gate(Vector2i(35, 12), Vector2i(-1, 0))
+			oils = [Vector2i(30, 18)]   # at the end of the last pier
+		"wall":
+			# crooked alleys inside the old city wall; five gates
+			_ring(1, 1, 34, 18)
+			_h(4, 4, 14)
+			_h(4, 20, 31)
+			_v(4, 4, 9)
+			_v(14, 4, 8)
+			_h(8, 6, 14)
+			_v(6, 8, 15)
+			_h(15, 4, 12)
+			_v(4, 12, 15)
+			_h(12, 1, 4)
+			_v(12, 10, 18)
+			_h(10, 9, 17)
+			_v(9, 8, 10)
+			_v(18, 1, 8)
+			_v(18, 12, 18)
+			_v(20, 4, 8)
+			_h(7, 20, 26)
+			_v(26, 7, 14)
+			_h(10, 19, 26)
+			_h(14, 22, 31)
+			_v(31, 4, 14)
+			_v(22, 14, 18)
+			_h(16, 26, 34)
+			_gate(Vector2i(0, 5), Vector2i(1, 0))
+			_gate(Vector2i(0, 15), Vector2i(1, 0))
+			_gate(Vector2i(10, 0), Vector2i(0, 1))
+			_gate(Vector2i(35, 9), Vector2i(-1, 0))
+			_gate(Vector2i(27, 19), Vector2i(0, -1))
+			oils = [Vector2i(26, 12)]
 		"hill":
 			# ring roads around the plaza, joined by spokes that never line up
 			_ring(13, 6, 23, 14)
@@ -261,22 +318,41 @@ func _process(delta: float) -> void:
 	var pressed := space and not _space_was
 	_space_was = space
 	match state:
-		"title", "summary":
+		"title":
 			if pressed:
-				if state == "summary":
-					night += 1
-					_reset_night()
+				night = 0
+				_reset_night()
+				state = "intro"
+		"summary":
+			if pressed:
+				night += 1
+				_reset_night()
+				state = "intro"
+		"intro":
+			if pressed:
 				state = "playing"
+				_play("light")
 		"end":
 			if pressed:
 				night = 0
 				total_saved = 0
 				total_lost = 0
+				results = []
 				_reset_night()
-				state = "playing"
+				state = "intro"
 		"playing":
 			_update(delta, pressed)
 	_update_effects(delta)
+	_update_music(delta)
+	if state == "title":
+		if embers.size() < 40 and rng.randf() < 0.3:
+			embers.append({"pos": Vector2(800 + rng.randf_range(-40, 40), 330), "vel": Vector2(rng.randf_range(-20, 20), rng.randf_range(-50, -20)),
+					"size": rng.randf_range(1.0, 2.5), "a": 0.9})
+		for e in embers:
+			e["pos"] += e["vel"] * delta
+			e["vel"].x += rng.randf_range(-30, 30) * delta
+			e["a"] -= delta * 0.3
+		embers = embers.filter(func(e): return e["a"] > 0.0)
 	queue_redraw()
 
 
@@ -321,6 +397,7 @@ func _update(delta: float, pressed: bool) -> void:
 				lost += 1
 		total_saved += saved
 		total_lost += lost
+		results.append([saved, lost])
 		_play("dawn")
 		state = "end" if night >= NIGHTS.size() - 1 else "summary"
 
@@ -718,6 +795,9 @@ func _glow(p: Vector2, radius: float, strength: float, scale: float) -> void:
 
 
 func _draw_hud() -> void:
+	if state == "title":
+		_title()
+		return
 	var y := 40.0
 	draw_string(font, Vector2(80, y), "Night %d: %s" % [night + 1, NIGHTS[night]["name"]], HORIZONTAL_ALIGNMENT_LEFT, -1, 20, C_INK)
 	draw_string(font, Vector2(400, y), "Oil", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, C_INK)
@@ -735,11 +815,39 @@ func _draw_hud() -> void:
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(C_INK, 0.6))
 	match state:
 		"title":
-			_card("Lamplighter", "Night is falling, and the dark is coming in through the city gates.\n\nPeople are walking home to the plaza. Anyone caught in the dark is lost.\n\nRun the streets and light the lamps. You carry four measures of oil, and every lamp costs one. There is one oil store; step on it to refill. Lamps burn out, faster when the dark presses on them. People walk toward the light, and crawl through the gloom. When a window lights up, someone is about to step out.\n\nPress Space to begin.")
+			_title()
+		"intro":
+			_card("Night %d: %s" % [night + 1, NIGHTS[night]["name"]], NIGHTS[night]["hint"] + "\n\nRun the streets (WASD or arrows) and light lamps (Space, one oil each). Step on the oil store to refill. Lamps burn out, faster when the dark presses on them.\n\nPeople walk toward the light and crawl through the gray gloom. When a window lights up, someone is about to step out.\n\nPress Space when you're ready.")
 		"summary":
 			_card("Dawn", "Night %d is over.\n\n%d made it home.\n%d were lost in the dark.\n\nTomorrow night: %s. The dark will come faster.\n\nPress Space when you're ready." % [night + 1, saved, lost, NIGHTS[night + 1]["name"]])
 		"end":
-			_card("The last dawn", "Over three nights, %d people made it home and %d were lost.\n\nPress Space to play again." % [total_saved, total_lost])
+			var lines := ""
+			for i in results.size():
+				var r: Array = results[i]
+				var share := float(r[0]) / maxf(r[0] + r[1], 1)
+				var lamps_txt := "* * *" if share >= 0.9 else ("* *" if share >= 0.7 else ("*" if share >= 0.45 else "-"))
+				lines += "%s:  %d home, %d lost   %s\n" % [NIGHTS[i]["name"], r[0], r[1], lamps_txt]
+			_card("The last dawn", "Five nights are over.\n\n%s\nIn all, %d people made it home and %d were lost.\n\nPress Space to play again." % [lines, total_saved, total_lost])
+
+
+func _title() -> void:
+	var r := Rect2(Vector2.ZERO, Vector2(1600, 900))
+	draw_rect(r, Color(0.02, 0.02, 0.05, 0.72))
+	var t := Time.get_ticks_msec() * 0.001
+	# a single street lamp, flickering
+	var lp := Vector2(800, 330)
+	var flick := 0.9 + 0.1 * sin(t * 13.0) * sin(t * 7.3)
+	for k in 6:
+		draw_circle(lp, (220 - k * 34) * flick, Color(C_LIGHT, 0.05))
+	draw_line(lp + Vector2(0, 30), lp + Vector2(0, 190), Color(0.08, 0.07, 0.07), 8.0)
+	draw_rect(Rect2(lp + Vector2(-16, -26), Vector2(32, 44)), Color(0.10, 0.09, 0.09))
+	draw_rect(Rect2(lp + Vector2(-11, -20), Vector2(22, 32)), Color(C_LIGHT, flick))
+	draw_string(font, Vector2(0, 620), "LAMPLIGHTER", HORIZONTAL_ALIGNMENT_CENTER, 1600, 72, Color(C_LIGHT, 0.95))
+	draw_string(font, Vector2(0, 670), "The dark is coming in through the gates. Light the way home.", HORIZONTAL_ALIGNMENT_CENTER, 1600, 22, Color(C_INK, 0.85))
+	var a := 0.5 + 0.5 * sin(t * 3.0)
+	draw_string(font, Vector2(0, 760), "Press Space", HORIZONTAL_ALIGNMENT_CENTER, 1600, 22, Color(C_INK, a))
+	for e in embers:
+		draw_circle(e["pos"], e["size"], Color(C_LIGHT, e["a"]))
 
 
 func _card(title: String, body: String) -> void:
@@ -751,6 +859,90 @@ func _card(title: String, body: String) -> void:
 
 
 # ---------- sound ----------
+
+# ---------- music ----------
+# Two looping layers generated at startup: a calm minor-key pad with a sparse plucked melody,
+# and a tension layer (heartbeat pulse and high shimmer) that fades in as the dark spreads.
+
+var music_calm: AudioStreamPlayer
+var music_tense: AudioStreamPlayer
+
+
+func _make_music() -> void:
+	var rate := 16000
+	var length := 16.0
+	var n := int(rate * length)
+	var chords := [[146.83, 174.61, 220.0], [116.54, 146.83, 174.61], [174.61, 220.0, 261.63], [130.81, 164.81, 196.0]]
+	var melody := [587.33, 0, 698.46, 0, 0, 659.26, 587.33, 0, 523.25, 0, 0, 0, 440.0, 0, 523.25, 0,
+			587.33, 0, 0, 783.99, 698.46, 0, 659.26, 0, 587.33, 0, 0, 0, 0, 0, 440.0, 0]
+	var calm := PackedByteArray()
+	calm.resize(n * 2)
+	var tense := PackedByteArray()
+	tense.resize(n * 2)
+	for i in n:
+		var t := float(i) / rate
+		# pad: each chord lasts 4 s and fades in and out so the loop is seamless
+		var ci := int(t / 4.0) % 4
+		var ct := fmod(t, 4.0)
+		var env := minf(1.0, ct / 1.2) * minf(1.0, (4.0 - ct) / 1.2)
+		var pad := 0.0
+		for f in chords[ci]:
+			pad += sin(TAU * f * t) + 0.5 * sin(TAU * f * 1.003 * t)
+		pad *= env * 0.045
+		# melody: plucked notes on an eighth-note grid
+		var mi := int(t / 0.5) % melody.size()
+		var mt := fmod(t, 0.5)
+		var mf: float = melody[mi]
+		var mel := 0.0
+		if mf > 0.0:
+			mel = (sin(TAU * mf * t) + 0.3 * sin(TAU * mf * 2.0 * t)) * exp(-5.0 * mt) * 0.10
+		calm.encode_s16(i * 2, int(clampf(pad + mel, -1.0, 1.0) * 32000))
+		# tension: a double heartbeat each second, and a trembling high A
+		var bt := fmod(t, 1.0)
+		var beat := 0.0
+		if bt < 0.12:
+			beat = sin(TAU * 55.0 * t) * exp(-30.0 * bt)
+		elif bt > 0.22 and bt < 0.34:
+			beat = sin(TAU * 55.0 * t) * exp(-30.0 * (bt - 0.22)) * 0.7
+		var shimmer := sin(TAU * 880.0 * t) * (0.5 + 0.5 * sin(TAU * 7.0 * t)) * 0.025
+		tense.encode_s16(i * 2, int(clampf(beat * 0.5 + shimmer, -1.0, 1.0) * 32000))
+	music_calm = _loop_player(calm, rate, n)
+	music_tense = _loop_player(tense, rate, n)
+	music_tense.volume_db = -60.0
+
+
+func _loop_player(data: PackedByteArray, rate: int, n: int) -> AudioStreamPlayer:
+	var w := AudioStreamWAV.new()
+	w.format = AudioStreamWAV.FORMAT_16_BITS
+	w.mix_rate = rate
+	w.data = data
+	w.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	w.loop_end = n
+	var p := AudioStreamPlayer.new()
+	p.stream = w
+	p.volume_db = -6.0
+	add_child(p)
+	p.play()
+	return p
+
+
+func _update_music(delta: float) -> void:
+	if music_tense == null:
+		return
+	var target := -60.0
+	if state == "playing":
+		var streets := 0
+		var dark_n := 0
+		for y in H:
+			for x in W:
+				if grid[y][x] == ".":
+					streets += 1
+					if dark[y][x]:
+						dark_n += 1
+		var frac := float(dark_n) / maxf(streets, 1)
+		target = lerpf(-30.0, -4.0, clampf(frac * 1.6, 0.0, 1.0))
+	music_tense.volume_db = move_toward(music_tense.volume_db, target, delta * 20.0)
+
 
 func _make_sounds() -> void:
 	snd["light"] = _tone([880.0, 1320.0], 0.25, 0.35)

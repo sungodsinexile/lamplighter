@@ -5,28 +5,34 @@ extends SceneTree
 const DT := 1.0 / 30.0
 
 
+func g_nights() -> int:
+	return load("res://scripts/game.gd").NIGHTS.size()
+
+
 func _initialize() -> void:
+	var seeds := [7, 21, 42]
 	for mode in ["idle", "bot"]:
-		var tot_s := 0
-		var tot_l := 0
 		var line := ""
-		for n in 3:
-			var g = load("res://scripts/game.gd").new()
-			g.rng.seed = 7 + n
-			g.night = n
-			g._reset_night()
-			g.state = "playing"
-			var target = null
-			while g.state == "playing":
-				if mode == "bot":
-					target = _bot(g, target)
-				g._update(DT, false)
-				g._update_effects(DT)
-			line += "  night %d: home %2d lost %2d" % [n + 1, g.saved, g.lost]
-			tot_s += g.saved
-			tot_l += g.lost
-			g.free()
-		print("%-5s%s   | total home %d, lost %d" % [mode, line, tot_s, tot_l])
+		for n in g_nights():
+			var s_tot := 0
+			var l_tot := 0
+			for sd in seeds:
+				var g = load("res://scripts/game.gd").new()
+				g.rng.seed = sd + n
+				g.night = n
+				g._reset_night()
+				g.state = "playing"
+				var target = null
+				while g.state == "playing":
+					if mode == "bot":
+						target = _bot(g, target)
+					g._update(DT, false)
+					g._update_effects(DT)
+				s_tot += g.saved
+				l_tot += g.lost
+				g.free()
+			line += "  n%d %4.1f/%4.1f" % [n + 1, s_tot / 3.0, l_tot / 3.0]
+		print("%-5s home/lost averaged over 3 seeds:%s" % [mode, line])
 	quit(0)
 
 
