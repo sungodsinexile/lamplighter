@@ -13,7 +13,6 @@ func _initialize() -> void:
 		for n in 3:
 			var g = load("res://scripts/game.gd").new()
 			g.rng.seed = 7 + n
-			g._make_map()
 			g.night = n
 			g._reset_night()
 			g.state = "playing"
@@ -34,9 +33,18 @@ func _initialize() -> void:
 ## Greedy bot: refill when empty, else light the unlit lamp closest to the most threatened villager.
 func _bot(g, target):
 	var pc: Vector2i = g._cell(g.player)
+	var oil_cells: Array = []
+	for y in g.H:
+		for x in g.W:
+			if g.grid[y][x] == "O":
+				oil_cells.append(Vector2i(x, y))
 	if g.oil == 0:
-		target = Vector2i(13, 10)
-	elif target == null or target == Vector2i(13, 10):
+		if target == null or not target in oil_cells:
+			target = oil_cells[0]
+			for o in oil_cells:
+				if abs(o.x - pc.x) + abs(o.y - pc.y) < abs(target.x - pc.x) + abs(target.y - pc.y):
+					target = o
+	elif target == null or target in oil_cells:
 		var best_d := 1e9
 		for v in g.villagers:
 			if v["state"] != "walking":
@@ -51,10 +59,9 @@ func _bot(g, target):
 	if target == null:
 		return null
 	if pc == target:
-		if target != Vector2i(13, 10):
+		if not target in oil_cells:
 			g._try_light()
-			return null
-		return target if g.oil < g.OIL_MAX else null
+		return null
 	var path: Array = g._path(pc, target) if g.grid[target.y][target.x] != "E" else []
 	if path.size() < 2:
 		return null

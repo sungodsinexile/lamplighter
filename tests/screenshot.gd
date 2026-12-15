@@ -18,11 +18,10 @@ func _process(_delta: float) -> bool:
 	if frames == 5:
 		root.get_texture().get_image().save_png("/tmp/l1_title.png")
 		g.state = "playing"
-		g.night = 1
+		g.night = 2
 		g._reset_night()
 	if frames > 5 and g.state == "playing":
 		for k in 3:   # run the simulation faster than real time
-			bot_target = Bot._bot(g, bot_target)
 			g._update(1.0 / 30.0, false)
 			g._update_effects(1.0 / 30.0)
 	if frames == 5 + 200:

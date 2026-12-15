@@ -16,10 +16,12 @@ const OIL_MAX := 4
 const NIGHT_LENGTH := 100.0
 const SPREAD_TICK := 0.3
 const NIGHTS := [
-	{"spread": 0.06, "spawn_every": 4.5},
-	{"spread": 0.09, "spawn_every": 3.8},
-	{"spread": 0.13, "spawn_every": 3.2},
+	{"map": "market", "name": "The Market Ward", "spread": 0.045, "spawn_every": 5.0},
+	{"map": "canal", "name": "The Canal Quarter", "spread": 0.10, "spawn_every": 3.6},
+	{"map": "hill", "name": "The Hill", "spread": 0.12, "spawn_every": 3.0},
 ]
+const HOME := Vector2i(18, 10)
+const C_WATER := Color(0.10, 0.16, 0.26)
 
 const C_STREET := Color(0.55, 0.47, 0.38)
 const C_BUILDING := Color(0.13, 0.11, 0.11)
@@ -53,6 +55,8 @@ var shake := 0.0
 var state := "title"               # title, playing, summary, end
 var rng := RandomNumberGenerator.new()
 var refill_t := 0.0
+var field: Dictionary = {}         # cell -> cost to reach home; villagers walk downhill toward light
+var field_t := 0.0
 var _space_was := false
 var font: Font
 var snd: Dictionary = {}
@@ -63,61 +67,149 @@ func _ready() -> void:
 	rng.seed = 7
 	font = ThemeDB.fallback_font
 	_make_sounds()
-	_make_map()
 	_reset_night()
 
 
 # ---------- map ----------
 
-func _make_map() -> void:
+func _make_map(which: String = "market") -> void:
 	grid = []
 	for y in H:
 		var row := []
 		for x in W:
 			row.append("#")
 		grid.append(row)
-	var rows := [2, 6, 10, 14, 17]
-	var cols := [2, 8, 13, 18, 23, 28, 33]
-	for y in rows:
-		for x in range(2, 34):
-			grid[y][x] = "."
-	for x in cols:
-		for y in range(2, 18):
-			grid[y][x] = "."
-	# a few blocked stretches so routes are not all equal
-	for x in range(14, 18):
-		grid[6][x] = "#"
-	for y in range(11, 14):
-		grid[y][28] = "#"
-	for x in range(3, 8):
-		grid[14][x] = "#"
-	for y in range(3, 6):
-		grid[y][23] = "#"
-	# gates: streets running out to the city wall
 	gates = []
-	for g in [[Vector2i(0, 2), Vector2i(1, 0)], [Vector2i(35, 6), Vector2i(-1, 0)], [Vector2i(8, 0), Vector2i(0, 1)],
-			[Vector2i(23, 19), Vector2i(0, -1)], [Vector2i(0, 14), Vector2i(1, 0)], [Vector2i(35, 17), Vector2i(-1, 0)]]:
-		var c: Vector2i = g[0]
-		var d: Vector2i = g[1]
-		gates.append(c)
-		while grid[c.y][c.x] == "#" or c == g[0]:
-			grid[c.y][c.x] = "E" if c == g[0] else "."
-			c += d
-			if c.x < 0 or c.y < 0 or c.x >= W or c.y >= H:
-				break
-	for y in range(9, 12):
-		for x in range(17, 20):
-			grid[y][x] = "H"
-	grid[10][13] = "O"
-	# lamps at street corners, away from the plaza and the oil store
+	var oils: Array = []
+	match which:
+		"market":
+			# a plain grid, three gates: the night that teaches the game
+			for y in [2, 6, 10, 14, 17]:
+				_h(y, 2, 33)
+			for x in [2, 8, 13, 18, 23, 28, 33]:
+				_v(x, 2, 17)
+			_fill(14, 17, 6, 6, "#")
+			_fill(28, 28, 11, 13, "#")
+			_gate(Vector2i(0, 2), Vector2i(1, 0))
+			_gate(Vector2i(35, 10), Vector2i(-1, 0))
+			_gate(Vector2i(18, 19), Vector2i(0, -1))
+			oils = [Vector2i(8, 10), Vector2i(28, 10)]
+		"canal":
+			# a canal splits the city; only two bridges cross it
+			for y in [3, 10, 16]:
+				_h(y, 2, 33)
+			_v(4, 3, 16)
+			_v(10, 3, 16)
+			_v(15, 10, 16)
+			_v(21, 3, 16)
+			_v(31, 3, 16)
+			_h(7, 4, 10)
+			_h(13, 21, 31)
+			_h(7, 15, 21)
+			_v(15, 3, 7)
+			_fill(26, 27, 0, H - 1, "~")
+			_fill(26, 27, 10, 10, ".")
+			_fill(26, 27, 16, 16, ".")
+			_gate(Vector2i(0, 3), Vector2i(1, 0))
+			_gate(Vector2i(0, 16), Vector2i(1, 0))
+			_gate(Vector2i(35, 10), Vector2i(-1, 0))
+			_gate(Vector2i(21, 0), Vector2i(0, 1))
+			_gate(Vector2i(10, 19), Vector2i(0, -1))
+			oils = [Vector2i(10, 10), Vector2i(31, 10)]
+		"hill":
+			# ring roads around the plaza, joined by spokes that never line up
+			_ring(13, 6, 23, 14)
+			_ring(7, 3, 29, 16)
+			_ring(2, 1, 33, 18)
+			_v(18, 6, 9)
+			_v(18, 11, 14)
+			_h(10, 7, 13)
+			_h(10, 23, 29)
+			_v(24, 1, 3)
+			_v(10, 16, 18)
+			_h(5, 2, 7)
+			_h(14, 29, 33)
+			_gate(Vector2i(0, 5), Vector2i(1, 0))
+			_gate(Vector2i(35, 14), Vector2i(-1, 0))
+			_gate(Vector2i(24, 0), Vector2i(0, 1))
+			_gate(Vector2i(10, 19), Vector2i(0, -1))
+			_gate(Vector2i(0, 12), Vector2i(1, 0))
+			_gate(Vector2i(35, 5), Vector2i(-1, 0))
+			oils = [Vector2i(13, 14), Vector2i(23, 6)]
+	_fill(HOME.x - 1, HOME.x + 1, HOME.y - 1, HOME.y + 1, "H")
+	for o in oils:
+		grid[o.y][o.x] = "O"
+	_place_lamps()
+
+
+func _h(y: int, x0: int, x1: int) -> void:
+	_fill(x0, x1, y, y, ".")
+
+
+func _v(x: int, y0: int, y1: int) -> void:
+	_fill(x, x, y0, y1, ".")
+
+
+func _ring(x0: int, y0: int, x1: int, y1: int) -> void:
+	_h(y0, x0, x1)
+	_h(y1, x0, x1)
+	_v(x0, y0, y1)
+	_v(x1, y0, y1)
+
+
+func _fill(x0: int, x1: int, y0: int, y1: int, ch: String) -> void:
+	for y in range(y0, y1 + 1):
+		for x in range(x0, x1 + 1):
+			grid[y][x] = ch
+
+
+## A gate at the city wall, with a street running inward until it meets the streets.
+func _gate(c: Vector2i, d: Vector2i) -> void:
+	gates.append(c)
+	grid[c.y][c.x] = "E"
+	var n := c + d
+	while n.x >= 0 and n.y >= 0 and n.x < W and n.y < H and grid[n.y][n.x] == "#":
+		grid[n.y][n.x] = "."
+		n += d
+
+
+## Lamps at every junction and corner, and along long straight streets.
+func _place_lamps() -> void:
 	lamps = []
-	for y in rows:
-		for x in cols:
-			if grid[y][x] == "." and absi(x - 18) + absi(y - 10) > 2:
-				lamps.append({"cell": Vector2i(x, y), "burn": 0.0})
+	var cells: Array = []
+	for y in H:
+		for x in W:
+			if grid[y][x] != ".":
+				continue
+			var c := Vector2i(x, y)
+			if absi(x - HOME.x) + absi(y - HOME.y) <= 2:
+				continue
+			var nb: Array = []
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				if _walkable(c + d) and grid[(c + d).y][(c + d).x] != "E":
+					nb.append(d)
+			var corner: bool = nb.size() == 2 and nb[0] + nb[1] != Vector2i.ZERO
+			if nb.size() >= 3 or corner:
+				cells.append(c)
+	for c in cells:
+		lamps.append({"cell": c, "burn": 0.0})
+	# fill long straight stretches
+	for y in H:
+		for x in W:
+			var c := Vector2i(x, y)
+			if grid[y][x] != "." or absi(x - HOME.x) + absi(y - HOME.y) <= 2:
+				continue
+			var near := false
+			for l in lamps:
+				if absi(l["cell"].x - x) + absi(l["cell"].y - y) < 5:
+					near = true
+					break
+			if not near:
+				lamps.append({"cell": c, "burn": 0.0})
 
 
 func _reset_night() -> void:
+	_make_map(NIGHTS[night]["map"])
 	dark = []
 	vis = []
 	for y in H:
@@ -137,7 +229,9 @@ func _reset_night() -> void:
 	particles = []
 	floaters = []
 	rings = []
-	player = _center(Vector2i(18, 10))
+	player = _center(HOME)
+	field_t = 0.0
+	_compute_field()
 	oil = OIL_MAX
 	clock = 0.0
 	saved = 0
@@ -146,7 +240,7 @@ func _reset_night() -> void:
 
 
 func _walkable(c: Vector2i) -> bool:
-	return c.x >= 0 and c.y >= 0 and c.x < W and c.y < H and grid[c.y][c.x] != "#"
+	return c.x >= 0 and c.y >= 0 and c.x < W and c.y < H and grid[c.y][c.x] != "#" and grid[c.y][c.x] != "~"
 
 
 func _center(c: Vector2i) -> Vector2:
@@ -190,16 +284,13 @@ func _update(delta: float, pressed: bool) -> void:
 	_move_player(delta)
 	if pressed:
 		_try_light()
-	# oil store refill
-	if grid[_cell(player).y][_cell(player).x] == "O" and oil < OIL_MAX:
-		refill_t += delta
-		if refill_t > 0.35:
-			refill_t = 0.0
-			oil += 1
-			_play("refill")
-			_float(player + Vector2(0, -24), "+1 oil", C_LIGHT)
-	else:
-		refill_t = 0.0
+	# oil stores refill the can the moment you step on them
+	var pc := _cell(player)
+	if grid[pc.y][pc.x] == "O" and oil < OIL_MAX:
+		_float(player + Vector2(0, -24), "+%d oil" % (OIL_MAX - oil), C_LIGHT)
+		oil = OIL_MAX
+		rings.append({"pos": _center(pc), "r": 6.0, "life": 0.4})
+		_play("refill")
 	for l in lamps:
 		if l["burn"] > 0.0:
 			l["burn"] = maxf(0.0, l["burn"] - delta)
@@ -213,6 +304,10 @@ func _update(delta: float, pressed: bool) -> void:
 	if spawn_t <= 0.0 and clock < NIGHT_LENGTH - 15.0:
 		spawn_t = cfg["spawn_every"] * rng.randf_range(0.7, 1.3)
 		_spawn_villager()
+	field_t -= delta
+	if field_t <= 0.0:
+		field_t = 0.4
+		_compute_field()
 	_update_villagers(delta)
 	if clock >= NIGHT_LENGTH:
 		for v in villagers:
@@ -241,21 +336,37 @@ func _move_player(delta: float) -> void:
 	if dark[_cell(player).y][_cell(player).x]:
 		speed *= 0.55   # the dark drags at your feet
 	var step := d.normalized() * speed * delta
-	# move each axis separately so you slide along walls; snap toward street centers to make corners forgiving
-	var nx := player + Vector2(step.x, 0)
-	if _fits(nx):
-		player = nx
-	elif step.x != 0.0:
-		player.y = move_toward(player.y, _center(_cell(player)).y, absf(step.x))
-	var ny := player + Vector2(0, step.y)
-	if _fits(ny):
-		player = ny
-	elif step.y != 0.0:
-		player.x = move_toward(player.x, _center(_cell(player)).x, absf(step.y))
+	# Corner assist: when pushing into a wall, look for the nearby street that opens in that
+	# direction and slide toward its center line, so turns forgive being a little early or late.
+	for axis in [0, 1]:
+		var amt: float = step.x if axis == 0 else step.y
+		if amt == 0.0:
+			continue
+		var moved := player + (Vector2(amt, 0) if axis == 0 else Vector2(0, amt))
+		if _fits(moved):
+			player = moved
+			continue
+		var dir := Vector2i(int(signf(amt)), 0) if axis == 0 else Vector2i(0, int(signf(amt)))
+		var here := _cell(player)
+		var best = null
+		var best_d := INF
+		for off in [-1, 0, 1]:
+			var cand := here + (Vector2i(0, off) if axis == 0 else Vector2i(off, 0))
+			if _walkable(cand) and _walkable(cand + dir):
+				var dd := player.distance_to(_center(cand))
+				if dd < best_d and dd < T * 0.9:
+					best_d = dd
+					best = cand
+		if best != null:
+			var target := _center(best)
+			if axis == 0:
+				player.y = move_toward(player.y, target.y, absf(amt) * 1.6)
+			else:
+				player.x = move_toward(player.x, target.x, absf(amt) * 1.6)
 
 
 func _fits(p: Vector2) -> bool:
-	var r := 11.0
+	var r := 9.0
 	for o in [Vector2(-r, -r), Vector2(r, -r), Vector2(-r, r), Vector2(r, r)]:
 		if not _walkable(_cell(p + o)):
 			return false
@@ -326,20 +437,50 @@ func _spawn_villager() -> void:
 	var options: Array = []
 	for y in H:
 		for x in W:
-			var c := Vector2i(x, y)
-			if grid[y][x] == "." and not dark[y][x] and absi(x - 18) + absi(y - 10) > 9:
-				options.append(c)
+			if grid[y][x] == "." and not dark[y][x] and absi(x - HOME.x) + absi(y - HOME.y) > 9 and field.has(Vector2i(x, y)):
+				options.append(Vector2i(x, y))
 	if options.is_empty():
 		return
 	var start: Vector2i = options[rng.randi_range(0, options.size() - 1)]
-	var path := _path(start, Vector2i(18, 10))
-	if path.is_empty():
-		return
-	villagers.append({"pos": _center(start), "path": path, "i": 0, "state": "walking", "t": 0.0,
+	villagers.append({"pos": _center(start), "next": start, "state": "walking", "t": 0.0,
 			"hue": rng.randf_range(0.0, 1.0)})
 	_play("door")
 
 
+## Cost to walk home from every street, where lit streets are cheap and dark ones very dear.
+## Villagers step toward lower cost, so they follow the light you lay down and reroute as it changes.
+func _compute_field() -> void:
+	field = {HOME: 0}
+	var buckets := {0: [HOME]}
+	var cur := 0
+	var max_cost := 6000
+	while cur <= max_cost:
+		if buckets.has(cur):
+			for c in buckets[cur]:
+				if field.get(c, -1) != cur:
+					continue
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var n: Vector2i = c + d
+					if not _walkable(n) or grid[n.y][n.x] == "E":
+						continue
+					var step := 3
+					if dark[n.y][n.x]:
+						step = 40
+					elif _lit(n):
+						step = 1
+					var nc: int = cur + step
+					if not field.has(n) or nc < field[n]:
+						field[n] = nc
+						if not buckets.has(nc):
+							buckets[nc] = []
+						buckets[nc].append(n)
+			buckets.erase(cur)
+		if buckets.is_empty():
+			break
+		cur += 1
+
+
+## Shortest street path between two cells (used by the test bot).
 func _path(from: Vector2i, to: Vector2i) -> Array:
 	var prev := {from: from}
 	var q := [from]
@@ -358,6 +499,16 @@ func _path(from: Vector2i, to: Vector2i) -> Array:
 	return []
 
 
+func _lit(c: Vector2i) -> bool:
+	if grid[c.y][c.x] == "H" or grid[c.y][c.x] == "O":
+		return true
+	var p := _center(c)
+	for l in lamps:
+		if l["burn"] > 0.0 and p.distance_to(_center(l["cell"])) <= LAMP_RADIUS * T:
+			return true
+	return p.distance_to(player) <= LANTERN_RADIUS * T
+
+
 func _update_villagers(delta: float) -> void:
 	for v in villagers:
 		v["t"] += delta
@@ -371,19 +522,28 @@ func _update_villagers(delta: float) -> void:
 			_play("lost")
 			_float(v["pos"] + Vector2(0, -20), "lost", Color(0.6, 0.6, 0.8))
 			continue
-		var target: Vector2 = _center(v["path"][v["i"]])
+		var target := _center(v["next"])
 		var speed := VILLAGER_SPEED
 		if v["pos"].distance_to(player) < T * 1.5:
 			speed *= 1.35   # people walk faster with the lamplighter beside them
 		v["pos"] = v["pos"].move_toward(target, speed * delta)
 		if v["pos"].distance_to(target) < 1.0:
-			v["i"] += 1
-			if v["i"] >= v["path"].size():
+			var here: Vector2i = v["next"]
+			if grid[here.y][here.x] == "H":
 				v["state"] = "home"
 				v["t"] = 0.0
 				saved += 1
 				_play("home")
 				_float(v["pos"] + Vector2(0, -20), "home", C_LIGHT)
+				continue
+			var best: Vector2i = here
+			var best_cost: int = field.get(here, 999999)
+			for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var n: Vector2i = here + d
+				if field.has(n) and field[n] < best_cost:
+					best_cost = field[n]
+					best = n
+			v["next"] = best
 	villagers = villagers.filter(func(v): return v["state"] == "walking" or v["t"] < 1.2)
 
 
@@ -430,6 +590,9 @@ func _draw() -> void:
 					draw_rect(r.grow(-4), C_ROOF)
 				"H":
 					draw_rect(r, C_PLAZA)
+				"~":
+					draw_rect(r, C_WATER)
+					draw_line(r.position + Vector2(6, 14 + 3 * sin(clock * 2 + x)), r.position + Vector2(30, 14 + 3 * sin(clock * 2 + x)), Color(0.3, 0.4, 0.6, 0.5), 2.0)
 				"O":
 					draw_rect(r, C_STREET)
 					draw_rect(r.grow(-8), Color(0.45, 0.30, 0.12))
@@ -438,7 +601,7 @@ func _draw() -> void:
 	# dusk falls over everything that isn't lit
 	draw_rect(Rect2(ORIGIN, Vector2(W, H) * T), Color(0.04, 0.05, 0.14, 0.20 + 0.45 * dusk))
 	# glow from lamps, the plaza fire and the player's lantern
-	_glow(_center(Vector2i(18, 10)), 2.4 * T, 0.30, 1.0)
+	_glow(_center(HOME), 2.4 * T, 0.30, 1.0)
 	for l in lamps:
 		var lp := _center(l["cell"])
 		if l["burn"] > 0.0:
@@ -467,8 +630,11 @@ func _draw() -> void:
 			draw_arc(lp, 15, -PI / 2, -PI / 2 + TAU * frac, 20, Color(C_LIGHT, 0.7), 2.0)
 		elif player.distance_to(lp) < T * 1.1 and state == "playing":
 			draw_arc(lp, 15, 0, TAU, 20, Color(C_INK, 0.6 + 0.3 * sin(clock * 8.0)), 1.5)
-	draw_string(font, _center(Vector2i(13, 10)) + Vector2(-14, 30), "OIL", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_LIGHT)
-	draw_string(font, _center(Vector2i(18, 10)) + Vector2(-20, 4), "HOME", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.25, 0.15, 0.08))
+	for y in H:
+		for x in W:
+			if grid[y][x] == "O":
+				draw_string(font, _center(Vector2i(x, y)) + Vector2(-12, 32), "OIL", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, C_LIGHT)
+	draw_string(font, _center(HOME) + Vector2(-20, 4), "HOME", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.25, 0.15, 0.08))
 	# villagers
 	for v in villagers:
 		var col := Color.from_hsv(v["hue"], 0.35, 0.95)
@@ -504,25 +670,25 @@ func _glow(p: Vector2, radius: float, strength: float, scale: float) -> void:
 
 func _draw_hud() -> void:
 	var y := 40.0
-	draw_string(font, Vector2(80, y), "Night %d of %d" % [night + 1, NIGHTS.size()], HORIZONTAL_ALIGNMENT_LEFT, -1, 20, C_INK)
-	draw_string(font, Vector2(260, y), "Oil", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, C_INK)
+	draw_string(font, Vector2(80, y), "Night %d: %s" % [night + 1, NIGHTS[night]["name"]], HORIZONTAL_ALIGNMENT_LEFT, -1, 20, C_INK)
+	draw_string(font, Vector2(400, y), "Oil", HORIZONTAL_ALIGNMENT_LEFT, -1, 18, C_INK)
 	for k in OIL_MAX:
-		var r := Rect2(Vector2(300 + k * 22, y - 15), Vector2(16, 18))
+		var r := Rect2(Vector2(440 + k * 22, y - 15), Vector2(16, 18))
 		draw_rect(r, C_LIGHT if k < oil else Color(C_INK, 0.15))
-	draw_string(font, Vector2(420, y), "Home  %d" % saved, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, C_LIGHT)
-	draw_string(font, Vector2(530, y), "Lost  %d" % lost, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.65, 0.65, 0.85))
+	draw_string(font, Vector2(560, y), "Home %d" % saved, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, C_LIGHT)
+	draw_string(font, Vector2(650, y), "Lost %d" % lost, HORIZONTAL_ALIGNMENT_LEFT, -1, 18, Color(0.65, 0.65, 0.85))
 	# time until dawn
-	var bar := Rect2(Vector2(700, y - 14), Vector2(400, 14))
+	var bar := Rect2(Vector2(760, y - 14), Vector2(360, 14))
 	draw_rect(bar, Color(C_INK, 0.12))
 	draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(clock / NIGHT_LENGTH, 0, 1), bar.size.y)), Color(0.45, 0.45, 0.75))
 	draw_string(font, Vector2(1110, y), "dawn", HORIZONTAL_ALIGNMENT_LEFT, -1, 16, C_INK)
-	draw_string(font, Vector2(80, 875), "WASD or arrows to run.  Space to light a lamp (1 oil).  Refill at the oil store.  Lamps burn out.",
+	draw_string(font, Vector2(80, 875), "WASD or arrows to run.  Space to light a lamp (1 oil).  Step on an oil store to refill.  Lamps burn out.",
 			HORIZONTAL_ALIGNMENT_LEFT, -1, 15, Color(C_INK, 0.6))
 	match state:
 		"title":
-			_card("Lamplighter", "Night is falling, and the dark is coming in through the city gates.\n\nPeople are walking home to the plaza. Anyone caught in the dark is lost.\n\nRun the streets and light the lamps. You carry four measures of oil, and every lamp costs one. Lamps burn out, so choose which streets to save.\n\nPress Space to begin.")
+			_card("Lamplighter", "Night is falling, and the dark is coming in through the city gates.\n\nPeople are walking home to the plaza. Anyone caught in the dark is lost.\n\nRun the streets and light the lamps. You carry four measures of oil, and every lamp costs one. Step on an oil store to refill. Lamps burn out, so choose which streets to save. People walk toward the light.\n\nPress Space to begin.")
 		"summary":
-			_card("Dawn", "Night %d is over.\n\n%d made it home.\n%d were lost in the dark.\n\nThe next night will come faster.\n\nPress Space when you're ready." % [night + 1, saved, lost])
+			_card("Dawn", "Night %d is over.\n\n%d made it home.\n%d were lost in the dark.\n\nTomorrow night: %s. The dark will come faster.\n\nPress Space when you're ready." % [night + 1, saved, lost, NIGHTS[night + 1]["name"]])
 		"end":
 			_card("The last dawn", "Over three nights, %d people made it home and %d were lost.\n\nPress Space to play again." % [total_saved, total_lost])
 
