@@ -1,5 +1,7 @@
 # Lamplighter
 
+Part of an experiment asking Claude Opus 5.5 which games *it* would like to design, this is one of 3 prototypes fully designed by Claude, including 'The Last Surveyor' and 'Here-Be'.
+
 Night creeps into the city through its gates. Run the streets and light lamps so villagers can walk home.
 Design and code: Claude. Playtesting: the user. Godot 4.7.
 
